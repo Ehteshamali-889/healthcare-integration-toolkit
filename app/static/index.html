@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Healthcare Integration Toolkit</title>
+<style>
+:root{--ink:#14232e;--muted:#5d6f7b;--line:#dbe3e8;--bg:#f3f6f8;--card:#fff;--brand:#0f766e;--soft:#e6f4f2}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg)}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:18px 24px}h1{margin:0;font-size:20px}
+header p{margin:2px 0 0;color:var(--muted)}main{max-width:980px;margin:0 auto;padding:20px}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:7px 14px}
+button.primary,nav button[aria-selected=true]{background:var(--brand);border-color:var(--brand);color:#fff}
+section{display:none;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}section.on{display:block}
+h2{margin:0 0 4px;font-size:17px}.hint{margin:0 0 14px;color:var(--muted)}
+textarea,input,select{font:inherit;width:100%;border:1px solid var(--line);border-radius:8px;padding:8px;background:#fff}
+textarea{font-family:Consolas,monospace;font-size:13px;min-height:120px}
+label{font-size:13px;color:var(--muted);display:block}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+pre{background:#0f1d26;color:#d9ecf5;border-radius:8px;padding:12px;overflow:auto;white-space:pre-wrap;word-break:break-word;max-height:340px}
+pre:empty,.list:empty{display:none}.item{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:8px;display:flex;justify-content:space-between;gap:12px;align-items:center}
+.tag{background:var(--soft);color:var(--brand);border-radius:99px;padding:2px 10px;font-size:13px}
+</style></head><body>
+<header><h1>Healthcare Integration Toolkit</h1><p>EHR, HL7, FHIR, eligibility, claims and denials in one place</p></header>
+<main>
+<nav id="tabs"></nav>
+
+<section data-title="EHR">
+<h2>Connect to an EHR</h2><p class="hint">Search the open FHIR R4 server, or sign in through SMART on FHIR.</p>
+<div class="grid"><label>Source<select id="server"><option value="open">Open FHIR server</option><option value="smart">SMART on FHIR (signed in)</option></select></label>
+<label>Patient name<input id="pname" placeholder="Leave empty to list patients"></label></div>
+<div class="row"><button class="primary" id="search">Search patients</button><button id="connect">Sign in with SMART on FHIR</button></div>
+<div class="list" id="patients"></div><pre id="ehrOut"></pre></section>
+
+<section data-title="HL7 intake">
+<h2>HL7 v2 to FHIR</h2><p class="hint">ADT messages create patient, encounter and coverage. SIU messages create appointments.</p>
+<textarea id="hl7" placeholder="Paste an HL7 message"></textarea>
+<div class="row"><button data-load="adt:hl7">Load ADT message</button><button data-load="siu:hl7">Load SIU message</button><button class="primary" id="sendHl7">Convert and store</button></div>
+<pre id="hl7Out"></pre></section>
+
+<section data-title="Records">
+<h2>FHIR records</h2><p class="hint">Read through this service's own API with an OAuth 2.0 token (code flow with PKCE).</p>
+<div class="grid"><label>Resource<select id="resource"><option>Patient</option><option>Appointment</option><option>Coverage</option><option>Encounter</option></select></label></div>
+<div class="row"><button class="primary" id="load">Get token and read</button></div><pre id="recOut"></pre></section>
+
+<section data-title="Eligibility">
+<h2>Eligibility (270 / 271)</h2><p class="hint">Build the inquiry, then read the payer's response.</p>
+<div class="grid" id="member"></div>
+<div class="row"><button class="primary" id="b270">Build 270</button></div><pre id="o270"></pre>
+<textarea id="t271" placeholder="Paste a 271 response"></textarea>
+<div class="row"><button data-load="271:t271">Load 271 response</button><button class="primary" id="r271">Read 271</button></div><pre id="o271"></pre></section>
+
+<section data-title="Claims">
+<h2>Professional claim (837P)</h2><p class="hint">Uses the member details from the Eligibility tab and checks prior authorization.</p>
+<div class="grid" id="claim"></div>
+<div class="row"><button class="primary" id="b837">Build 837P</button></div><pre id="o837"></pre></section>
+
+<section data-title="Denials">
+<h2>Remittance (835) and appeals</h2><p class="hint">Each adjustment becomes a task. Appeals are drafts for a person to review.</p>
+<textarea id="t835" placeholder="Paste an 835 remittance"></textarea>
+<div class="row"><button data-load="835:t835">Load 835 remittance</button><button class="primary" id="r835">Triage</button></div>
+<div class="list" id="tasks"></div><pre id="appealOut"></pre></section>
+
+<section data-title="PHI redaction">
+<h2>Remove patient identifiers</h2><p class="hint">Names of stored patients, phone numbers, dates, MRNs, emails and SSNs.</p>
+<textarea id="note" placeholder="Paste a note"></textarea>
+<div class="row"><button class="primary" id="redact">Redact</button></div><pre id="redOut"></pre></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => Object.assign(document.createElement(tag), {textContent: text ?? "", className: cls ?? ""});
+const show = (id, value) => $(id).textContent = typeof value === "string" ? value.replaceAll("~", "~\n") : JSON.stringify(value, null, 2);
+
+async function api(url, options) {
+  const res = await fetch(url, options);
+  const data = res.headers.get("content-type")?.includes("json") ? await res.json() : await res.text();
+  if (!res.ok) throw new Error(data.detail ? JSON.stringify(data.detail) : "Request failed");
+  return data;
+}
+const text = body => ({method: "POST", headers: {"Content-Type": "text/plain"}, body});
+const json = body => ({method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+const run = (button, output, work) => $(button).onclick = () => work().catch(e => show(output, e.message));
+
+const sections = [...document.querySelectorAll("section")];
+function open(i) {
+  sections.forEach((s, n) => s.classList.toggle("on", n === i));
+  [...$("tabs").children].forEach((b, n) => b.setAttribute("aria-selected", n === i));
+}
+sections.forEach((s, i) => { const b = el("button", s.dataset.title); b.onclick = () => open(i); $("tabs").append(b); });
+open(0);
+
+function inputs(target, fields) {
+  for (const [name, label, value] of fields) {
+    const wrap = el("label", label), input = Object.assign(document.createElement("input"), {id: "f_" + name, value});
+    wrap.append(input); $(target).append(wrap);
+  }
+  return () => Object.fromEntries(fields.map(([name]) => [name, $("f_" + name).value]));
+}
+const member = inputs("member", [["payer","Payer","Acme Health"],["payer_id","Payer ID","60054"],["npi","Provider NPI","1234567893"],
+  ["last","Last name","Carter"],["first","First name","Jane"],["member","Member ID","W123456789"],["dob","Date of birth","1985-04-12"]]);
+const claim = inputs("claim", [["claim_id","Claim ID","CLM100"],["gender","Gender (F or M)","F"],["diagnosis","ICD-10","J06.9"],["cpt","CPT","99213"],["charge","Charge","150"]]);
+
+document.querySelectorAll("[data-load]").forEach(b => b.onclick = async () => {
+  const [name, target] = b.dataset.load.split(":");
+  $(target).value = await api("/examples/" + name);
+});
+
+run("search", "ehrOut", async () => {
+  $("patients").replaceChildren(); show("ehrOut", "Searching...");
+  const server = $("server").value;
+  const list = await api(`/ehr/patients?server=${server}&name=${encodeURIComponent($("pname").value)}`);
+  show("ehrOut", list.length ? "" : "No patients found");
+  for (const p of list) {
+    const name = p.name?.[0] ?? {};
+    const row = el("div", "", "item"), button = el("button", "Import record");
+    row.append(el("span", `${(name.given ?? []).join(" ")} ${name.family ?? ""} · ${p.birthDate ?? "no birth date"}`), button);
+    button.onclick = () => api(`/ehr/import/${encodeURIComponent(p.id)}?server=${server}`, {method: "POST"})
+      .then(r => show("ehrOut", r)).catch(e => show("ehrOut", e.message));
+    $("patients").append(row);
+  }
+});
+$("connect").onclick = () => location.href = "/ehr/connect";
+const connected = new URLSearchParams(location.search).get("connected");
+if (connected !== null) { $("server").value = "smart"; show("ehrOut", "Signed in. Imported patient " + connected); }
+
+run("sendHl7", "hl7Out", async () => show("hl7Out", await api("/hl7", text($("hl7").value))));
+
+run("load", "recOut", async () => {
+  const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(48)));
+  const challenge = b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  const query = new URLSearchParams({client_id: "toolkit-ui", redirect_uri: "/", scope: "user/*.read", state: "ui", code_challenge: challenge});
+  const code = new URL((await fetch("/auth/authorize?" + query)).url).searchParams.get("code");
+  const token = await api("/auth/token", {method: "POST", body: new URLSearchParams({code, client_id: "toolkit-ui", code_verifier: verifier})});
+  show("recOut", await api("/fhir/" + $("resource").value, {headers: {Authorization: "Bearer " + token.access_token}}));
+});
+
+run("b270", "o270", async () => show("o270", await api("/eligibility/request", json(member()))));
+run("r271", "o271", async () => show("o271", await api("/eligibility/response", text($("t271").value))));
+run("b837", "o837", async () => {
+  const r = await api("/claims", json({...member(), ...claim()}));
+  show("o837", `Prior authorization required: ${r.prior_authorization_required ? "yes" : "no"}\n\n${r.edi.replaceAll("~", "~\n")}`);
+  $("o837").textContent = $("o837").textContent.replaceAll("~\n\n", "~\n");
+});
+run("r835", "appealOut", async () => {
+  $("tasks").replaceChildren(); show("appealOut", "");
+  for (const c of await api("/remittance", text($("t835").value))) for (const t of c.tasks) {
+    const row = el("div", "", "item");
+    row.append(el("span", `${t.claim_id} · ${t.code} · $${t.amount} · ${t.meaning}`), el("span", t.action.replaceAll("_", " "), "tag"));
+    if (t.action === "appeal") {
+      const b = el("button", "Draft appeal");
+      b.onclick = async () => show("appealOut", await api("/appeal", json({...t, payer: member().payer})));
+      row.append(b);
+    }
+    $("tasks").append(row);
+  }
+});
+run("redact", "redOut", async () => show("redOut", (await api("/redact", text($("note").value))).text));
+</script></body></html>

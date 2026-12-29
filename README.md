@@ -1,0 +1,32 @@
+# Healthcare Integration Toolkit
+
+Python and FastAPI service covering the path from a clinic message to a paid or appealed claim.
+
+| Area | What it does |
+|---|---|
+| Web screen | Every step below from the browser |
+| EHR connection | Patient search and record import over FHIR R4, open or with SMART on FHIR sign-in (SMART Health IT sandbox) |
+| HL7 v2 | Reads ADT and SIU (scheduling) messages and maps them to FHIR R4 |
+| FHIR API | Read and search for Patient, Appointment, Coverage and Encounter |
+| SMART on FHIR style OAuth 2.0 | Authorization code with PKCE and per-resource scopes |
+| X12 eligibility | Builds 270 requests, reads 271 responses |
+| X12 claims | Builds 837P claims, reads 835 remittances |
+| Billing workflow | Prior authorization check, denial triage by CARC code, appeal drafts for human review |
+| PHI | Redacts identifiers from text and Patient resources |
+
+## Run
+
+    pip install -r requirements.txt
+    python -m pytest -q
+    python workflow.py
+    uvicorn app.main:app --reload    # open http://localhost:8000 (API docs at /docs)
+
+## Scope
+
+- The EHR connection targets the SMART Health IT sandbox. A production EHR needs app registration with the
+  vendor. The signed-in session is shared, so run it for one local user.
+- Do not load real patient data: storage is in memory, `/hl7` and `/redact` are not authenticated, and
+  authorization has no user login or consent screen.
+- X12 support covers the core loops, not the full implementation guides or payer companion rules.
+- Redaction covers common identifiers, not the whole HIPAA Safe Harbor list.
+- The prior authorization code list is configured per payer.
