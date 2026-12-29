@@ -6,13 +6,14 @@ Python and FastAPI service covering the path from a clinic message to a paid or 
 |---|---|
 | Web screen | Every step below from the browser |
 | EHR connection | Patient search and record import over FHIR R4, open or with SMART on FHIR sign-in (SMART Health IT sandbox) |
-| HL7 v2 | Reads ADT and SIU (scheduling) messages and maps them to FHIR R4 |
-| FHIR API | Read and search for Patient, Appointment, Coverage and Encounter |
+| HL7 v2 | Reads ADT, SIU (scheduling) and ORU (lab result) messages and maps them to FHIR R4 |
+| FHIR API | Read and search (by patient) for Patient, Appointment, Coverage, Encounter and Observation; CapabilityStatement and OperationOutcome errors |
 | SMART on FHIR style OAuth 2.0 | Authorization code with PKCE and per-resource scopes |
-| X12 eligibility | Builds 270 requests, reads 271 responses |
-| X12 claims | Builds 837P claims, reads 835 remittances |
-| Billing workflow | Prior authorization check, denial triage by CARC code, appeal drafts for human review |
+| X12 eligibility | Builds 270 requests; reads benefits, remaining deductible and rejection reasons from 271 |
+| X12 claims | Checks NPI and code formats, builds 837P claims, reads and balances 835 remittances |
+| Billing workflow | Prior authorization tracking with claim hold, denial triage by CARC code, appeal drafts for human review |
 | PHI | Redacts identifiers from text and Patient resources |
+| Audit trail | Logs record access and intake without clinical content |
 
 ## Run
 

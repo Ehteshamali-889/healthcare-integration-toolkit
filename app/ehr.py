@@ -14,7 +14,7 @@ SERVERS = {
 }
 CLIENT_ID = "healthcare-toolkit"
 SCOPE = "launch/patient openid fhirUser patient/*.read"
-RELATED = ("Encounter", "Coverage", "Appointment")
+RELATED = ("Encounter", "Coverage", "Appointment", "Observation")
 transport: httpx.BaseTransport | None = None  # replaced in tests
 _pending: dict[str, dict] = {}
 _session: dict[str, str] = {}

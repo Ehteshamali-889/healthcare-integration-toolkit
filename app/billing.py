@@ -1,5 +1,7 @@
 """Prior authorization checks, denial triage from remittance data and appeal drafting."""
 
+import re
+
 PRIOR_AUTH_CPT = {"70553", "72148", "27447"}  # example payer rule list; set per payer contract
 
 ACTIONS = {  # CARC code: (meaning, next step)
@@ -19,6 +21,32 @@ ACTIONS = {  # CARC code: (meaning, next step)
 
 def needs_prior_auth(cpt: str) -> bool:
     return cpt in PRIOR_AUTH_CPT
+
+
+def valid_npi(npi: str) -> bool:
+    """10 digits with a Luhn check digit over the 80840 prefix."""
+    if not (len(npi) == 10 and npi.isdigit()):
+        return False
+    total = 0
+    for place, char in enumerate(reversed("80840" + npi)):
+        digit = int(char) * (2 if place % 2 else 1)
+        total += digit - 9 if digit > 9 else digit
+    return total % 10 == 0
+
+
+def validate_claim(npi: str, diagnosis: str, cpt: str, charge: float) -> list[str]:
+    """Catches the errors a clearinghouse would reject before the claim leaves."""
+    checks = [(valid_npi(npi), "Provider NPI is not valid"),
+              (re.fullmatch(r"[A-TV-Z]\d[0-9A-Z](\.?[0-9A-Z]{1,4})?", diagnosis), "ICD-10 code format is not valid"),
+              (re.fullmatch(r"\d{4}[0-9A-Z]", cpt), "CPT or HCPCS code format is not valid"),
+              (charge > 0, "Charge must be above zero")]
+    return [message for passed, message in checks if not passed]
+
+
+def balanced(claim: dict) -> bool:
+    """835 rule: charge minus adjustments equals payment."""
+    adjusted = sum(a["amount"] for a in claim["adjustments"])
+    return abs(claim["charged"] - adjusted - claim["paid"]) < 0.005
 
 
 def triage(claim: dict) -> list[dict]:

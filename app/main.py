@@ -5,13 +5,40 @@ from urllib.parse import urlencode
 import httpx
 
 from fastapi import Body, Depends, FastAPI, Form, Header, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
-from . import auth, billing, deid, ehr, hl7, x12
+from . import audit, auth, billing, deid, ehr, hl7, x12
 
 app = FastAPI(title="Healthcare Integration Toolkit")
-STORE: dict[str, dict[str, dict]] = {r: {} for r in ("Patient", "Appointment", "Coverage", "Encounter")}
+STORE: dict[str, dict[str, dict]] = {r: {} for r in ("Patient", "Appointment", "Coverage", "Encounter", "Observation")}
+PRIOR_AUTHS: dict[tuple[str, str], dict] = {}
+
+
+@app.exception_handler(HTTPException)
+def http_error(request: Request, error: HTTPException):
+    if not request.url.path.startswith("/fhir/"):
+        return JSONResponse({"detail": error.detail}, error.status_code)
+    # FHIR clients expect errors as an OperationOutcome
+    code = {401: "security", 404: "not-found"}.get(error.status_code, "processing")
+    return JSONResponse({"resourceType": "OperationOutcome",
+                         "issue": [{"severity": "error", "code": code, "diagnostics": str(error.detail)}]},
+                        error.status_code)
+
+
+def belongs_to(resource: dict, patient: str) -> bool:
+    if resource["resourceType"] == "Patient":
+        return resource["id"] == patient
+    links = [resource.get("subject"), resource.get("beneficiary"), resource.get("patient")]
+    links += [p.get("actor") for p in resource.get("participant", [])]
+    return any(link and link.get("reference") == f"Patient/{patient}" for link in links)
+
+
+@app.get("/fhir/metadata")
+def capability_statement():
+    resources = [{"type": name, "interaction": [{"code": "read"}, {"code": "search-type"}]} for name in STORE]
+    return {"resourceType": "CapabilityStatement", "status": "active", "kind": "instance", "fhirVersion": "4.0.1",
+            "date": "2026-12-29", "format": ["json"], "rest": [{"mode": "server", "resource": resources}]}
 
 
 @app.get("/.well-known/smart-configuration")
@@ -49,16 +76,26 @@ def scoped(resource: str, authorization: str = Header("")):
 
 
 @app.get("/fhir/{resource}")
-def search(resource: str = Depends(scoped)):
-    entries = [{"resource": r} for r in STORE[resource].values()]
-    return {"resourceType": "Bundle", "type": "searchset", "total": len(entries), "entry": entries}
+def search(resource: str = Depends(scoped), patient: str = ""):
+    found = [r for r in STORE[resource].values() if not patient or belongs_to(r, patient)]
+    audit.record("api-client", "search", f"{resource}?patient={patient}" if patient else resource)
+    return {"resourceType": "Bundle", "type": "searchset", "total": len(found),
+            "entry": [{"resource": r} for r in found]}
 
 
 @app.get("/fhir/{resource}/{rid}")
 def read(rid: str, resource: str = Depends(scoped)):
     if rid not in STORE[resource]:
         raise HTTPException(404, "Not found")
+    audit.record("api-client", "read", f"{resource}/{rid}")
     return STORE[resource][rid]
+
+
+@app.get("/audit")
+def audit_log(authorization: str = Header("")):
+    if not auth.allows(authorization.removeprefix("Bearer "), "AuditEvent"):
+        raise HTTPException(401, "Missing token or scope")
+    return audit.LOG[-100:]
 
 
 @app.post("/hl7")
@@ -70,7 +107,9 @@ def receive_hl7(message: str = Body(media_type="text/plain")):
     for r in resources:
         # A scheduling message carries less demographics, so merge instead of replacing
         STORE[r["resourceType"]].setdefault(r["id"], {}).update({k: v for k, v in r.items() if v})
-    return {"stored": [f"{r['resourceType']}/{r['id']}" for r in resources]}
+    stored = [f"{r['resourceType']}/{r['id']}" for r in resources]
+    audit.record("hl7-intake", "create", ", ".join(stored))
+    return {"stored": stored}
 
 
 @app.post("/eligibility/response")
@@ -80,18 +119,20 @@ def eligibility(edi: str = Body(media_type="text/plain")):
 
 @app.post("/remittance")
 def remittance(edi: str = Body(media_type="text/plain")):
-    return [{**claim, "tasks": billing.triage(claim)} for claim in x12.parse_835(edi)]
+    return [{**claim, "balanced": billing.balanced(claim), "tasks": billing.triage(claim)}
+            for claim in x12.parse_835(edi)]
 
 
 @app.post("/redact")
 def redact(text: str = Body(media_type="text/plain")):
     names = tuple(part for p in STORE["Patient"].values() for n in p.get("name", [])
                   for part in (n.get("family", ""), *n.get("given", [])))
+    audit.record("api-client", "redact", f"{len(text)} characters")
     return {"text": deid.redact(text, names)}
 
 
 ROOT = Path(__file__).parent
-EXAMPLES = {"adt": "adt_a04.hl7", "siu": "siu_s12.hl7", "271": "271.edi", "835": "835.edi"}
+EXAMPLES = {"adt": "adt_a04.hl7", "siu": "siu_s12.hl7", "oru": "oru_r01.hl7", "271": "271.edi", "835": "835.edi"}
 
 
 class Member(BaseModel):
@@ -139,9 +180,29 @@ def eligibility_request(m: Member):
 
 @app.post("/claims")
 def claim(c: Claim):
+    problems = billing.validate_claim(c.npi, c.diagnosis, c.cpt, c.charge)
+    if problems:
+        raise HTTPException(400, "; ".join(problems))
+    needed = billing.needs_prior_auth(c.cpt)
+    number = PRIOR_AUTHS.get((c.member, c.cpt), {}).get("number", "")
     edi = x12.build_837p(c.claim_id, c.npi, c.payer, c.payer_id, c.last, c.first, c.member, c.dob, c.gender,
-                         c.diagnosis, [(c.cpt, c.charge)])
-    return {"edi": edi, "prior_authorization_required": billing.needs_prior_auth(c.cpt)}
+                         c.diagnosis, [(c.cpt, c.charge)], number if needed else "")
+    return {"edi": edi, "prior_authorization_required": needed, "hold": needed and not number}
+
+
+class PriorAuth(BaseModel):
+    member: str
+    cpt: str
+    number: str = ""  # filled in when the payer approves
+
+
+@app.post("/priorauth")
+def prior_auth(request: PriorAuth):
+    if not billing.needs_prior_auth(request.cpt):
+        return {"status": "not required"}
+    record = {"status": "approved" if request.number else "pending", "number": request.number}
+    PRIOR_AUTHS[(request.member, request.cpt)] = record
+    return record
 
 
 @app.post("/appeal", response_class=PlainTextResponse)
@@ -163,6 +224,7 @@ def ehr_call(action, *args):
 def store(resources: list[dict]) -> list[str]:
     for r in resources:
         STORE[r["resourceType"]][r["id"]] = r
+    audit.record("ehr-import", "create", ", ".join(f"{r['resourceType']}/{r['id']}" for r in resources))
     return [f"{r['resourceType']}/{r['id']}" for r in resources]
 
 

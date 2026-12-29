@@ -1,4 +1,4 @@
-"""HL7 v2 (ADT, SIU) parsing and mapping to FHIR R4 resources."""
+"""HL7 v2 (ADT, SIU, ORU) parsing and mapping to FHIR R4 resources."""
 
 
 def parse(message: str) -> dict[str, list[list[str]]]:
@@ -27,6 +27,30 @@ def _date(value: str) -> str:
 
 def _instant(value: str) -> str:
     return f"{_date(value)}T{value[8:10]}:{value[10:12]}:00Z" if len(value) >= 12 else ""
+
+
+def _observations(segments, mrn: str, ref: dict) -> list[dict]:
+    """One FHIR Observation per OBX result."""
+    order = field(segments, "OBR", 3) or field(segments, "OBR", 2) or "result"
+    observations = []
+    for number, obx in enumerate(segments.get("OBX", []), 1):
+        obx += [""] * (12 - len(obx))
+        code, display = (obx[3].split("^") + [""])[:2]
+        item = {"resourceType": "Observation", "id": f"{mrn}-{order}-{number}", "subject": ref,
+                "status": {"F": "final", "C": "amended"}.get(obx[11], "preliminary"),
+                "code": {"coding": [{"code": code, "display": display}]},
+                "effectiveDateTime": _instant(field(segments, "OBR", 7))}
+        unit = obx[6].split("^")[0]
+        try:
+            item["valueQuantity"] = {"value": float(obx[5]), "unit": unit}
+        except ValueError:
+            item["valueString"] = obx[5]
+        if obx[7]:
+            item["referenceRange"] = [{"text": obx[7]}]
+        if obx[8]:
+            item["interpretation"] = [{"coding": [{"code": obx[8]}]}]
+        observations.append(item)
+    return observations
 
 
 def to_fhir(message: str) -> list[dict]:
@@ -63,6 +87,8 @@ def to_fhir(message: str) -> list[dict]:
                           "description": field(seg, "SCH", 7),
                           "start": _instant(field(seg, "SCH", 11, 3)), "end": _instant(field(seg, "SCH", 11, 4)),
                           "participant": [{"actor": ref, "status": "accepted"}]})
+    elif kind == "ORU":
+        resources += _observations(seg, mrn, ref)
     else:
         raise ValueError(f"Unsupported message type: {kind}")
     return resources

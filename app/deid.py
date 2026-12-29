@@ -4,6 +4,9 @@ import re
 
 PATTERNS = [
     ("EMAIL", r"[\w.+-]+@[\w-]+\.[\w.]+"),
+    ("URL", r"https?://\S+"),
+    ("IP", r"\b(?:\d{1,3}\.){3}\d{1,3}\b"),
+    ("MEMBER_ID", r"\b(?:member|policy|account)(?: id| number| no\.?)?[ :#]+[A-Z]*\d[A-Z0-9-]*"),
     ("SSN", r"\b\d{3}-\d{2}-\d{4}\b"),
     ("PHONE", r"(?:\(\d{3}\)|\b\d{3})[ .-]?\d{3}[ .-]?\d{4}\b"),
     ("MRN", r"\bMRN[ :#]*\w+\b"),

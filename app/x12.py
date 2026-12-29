@@ -27,23 +27,36 @@ def build_270(payer: str, payer_id: str, npi: str, last: str, first: str, member
     ])
 
 
+REJECTIONS = {"71": "Date of birth does not match", "72": "Invalid or missing member ID",
+              "73": "Invalid or missing name", "75": "Subscriber not found"}
+
+
 def parse_271(edi: str) -> dict:
-    result = {"active": False, "copay": None, "deductible": None}
+    result = {"active": False, "copay": None, "coinsurance_percent": None, "deductible": None,
+              "deductible_remaining": None, "out_of_pocket_max": None, "errors": []}
     for s in segments(edi):
+        if s[0] == "AAA" and len(s) > 3:
+            result["errors"].append(REJECTIONS.get(s[3], f"Rejected with code {s[3]}"))
         if s[0] != "EB":
             continue
-        amount = float(s[7]) if len(s) > 7 and s[7] else None
-        if s[1] == "1":
+        s = s + [""] * (9 - len(s))
+        code, period, amount = s[1], s[6], float(s[7]) if s[7] else None
+        if code == "1":
             result["active"] = True
-        elif s[1] == "B":
+        elif code == "A" and s[8]:
+            result["coinsurance_percent"] = round(float(s[8]) * 100, 2)
+        elif code == "B":
             result["copay"] = amount
-        elif s[1] == "C":
-            result["deductible"] = amount
+        elif code == "C":
+            result["deductible_remaining" if period == "29" else "deductible"] = amount
+        elif code == "G":
+            result["out_of_pocket_max"] = amount
     return result
 
 
 def build_837p(claim_id: str, npi: str, payer: str, payer_id: str, last: str, first: str, member: str,
-               dob: str, gender: str, diagnosis: str, lines: list[tuple[str, float]]) -> str:
+               dob: str, gender: str, diagnosis: str, lines: list[tuple[str, float]],
+               auth_number: str = "") -> str:
     today = f"{datetime.now():%Y%m%d}"
     total = sum(charge for _, charge in lines)
     body = [
@@ -54,7 +67,8 @@ def build_837p(claim_id: str, npi: str, payer: str, payer_id: str, last: str, fi
         "HL*2*1*22*0", "SBR*P*18*******CI", f"NM1*IL*1*{last}*{first}****MI*{member}",
         "N3*12 OAK STREET", "N4*AUSTIN*TX*78701", f"DMG*D8*{dob.replace('-', '')}*{gender}",
         f"NM1*PR*2*{payer}*****PI*{payer_id}",
-        f"CLM*{claim_id}*{total:g}***11:B:1*Y*A*Y*Y", f"HI*ABK:{diagnosis.replace('.', '')}",
+        f"CLM*{claim_id}*{total:g}***11:B:1*Y*A*Y*Y",
+        *([f"REF*G1*{auth_number}"] if auth_number else []), f"HI*ABK:{diagnosis.replace('.', '')}",
     ]
     for number, (cpt, charge) in enumerate(lines, 1):
         body += [f"LX*{number}", f"SV1*HC:{cpt}*{charge:g}*UN*1***1", f"DTP*472*D8*{today}"]

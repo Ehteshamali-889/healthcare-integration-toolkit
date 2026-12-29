@@ -55,7 +55,10 @@ def test_eligibility():
     st = next(i for i, s in enumerate(parts) if s[0] == "ST")
     se = next(i for i, s in enumerate(parts) if s[0] == "SE")
     assert int(parts[se][1]) == se - st + 1
-    assert x12.parse_271((data / "271.edi").read_text()) == {"active": True, "copay": 25.0, "deductible": 500.0}
+    benefits = x12.parse_271((data / "271.edi").read_text())
+    assert benefits["active"] and benefits["copay"] == 25 and benefits["coinsurance_percent"] == 20
+    assert (benefits["deductible"], benefits["deductible_remaining"], benefits["out_of_pocket_max"]) == (500, 320, 3000)
+    assert x12.parse_271("AAA*N**72*C~")["errors"] == ["Invalid or missing member ID"]
 
 
 def test_claim_and_remittance():
@@ -108,3 +111,30 @@ def test_ui_endpoints():
     assert "Healthcare Integration Toolkit" in client.get("/").text
     assert client.get("/examples/adt").text.startswith("MSH")
     assert client.get("/examples/nope").status_code == 404
+
+
+def test_lab_results_patient_search_and_audit():
+    message = (data / "oru_r01.hl7").read_text()
+    assert client.post("/hl7", content=message, headers=TEXT).status_code == 200
+    headers = get_token("user/*.read")
+    bundle = client.get("/fhir/Observation", params={"patient": "MRN1001"}, headers=headers).json()
+    glucose = bundle["entry"][0]["resource"]
+    assert bundle["total"] == 2 and glucose["valueQuantity"] == {"value": 132.0, "unit": "mg/dL"}
+    assert client.get("/fhir/Observation", params={"patient": "nobody"}, headers=headers).json()["total"] == 0
+    assert client.get("/fhir/Observation").json()["resourceType"] == "OperationOutcome"
+    assert client.get("/fhir/metadata").json()["fhirVersion"] == "4.0.1"
+    assert client.get("/audit").status_code == 401
+    assert any(e["action"] == "search" for e in client.get("/audit", headers=headers).json())
+
+
+def test_claim_checks_and_prior_authorization():
+    body = {"payer": "Acme", "payer_id": "1", "npi": "1234567893", "last": "Carter", "first": "Jane",
+            "member": "W1", "dob": "1985-04-12", "claim_id": "C2", "gender": "F", "diagnosis": "M54.5",
+            "cpt": "72148", "charge": 900}
+    assert client.post("/claims", json={**body, "npi": "1234567890"}).status_code == 400
+    assert client.post("/claims", json=body).json()["hold"] is True
+    client.post("/priorauth", json={"member": "W1", "cpt": "72148", "number": "AUTH9"})
+    approved = client.post("/claims", json=body).json()
+    assert approved["hold"] is False and "REF*G1*AUTH9" in approved["edi"]
+    assert all(billing.balanced(c) for c in x12.parse_835((data / "835.edi").read_text()))
+    assert deid.redact("member id W123456 from 10.0.0.1") == "[MEMBER_ID] from [IP]"
