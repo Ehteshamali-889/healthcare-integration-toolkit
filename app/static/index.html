@@ -19,7 +19,7 @@ pre{background:#0f1d26;color:#d9ecf5;border-radius:8px;padding:12px;overflow:aut
 pre:empty,.list:empty{display:none}.item{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:8px;display:flex;justify-content:space-between;gap:12px;align-items:center}
 .tag{background:var(--soft);color:var(--brand);border-radius:99px;padding:2px 10px;font-size:13px}
 </style></head><body>
-<header><h1>Healthcare Integration Toolkit</h1><p>EHR, HL7, FHIR, eligibility, claims and denials in one place</p></header>
+<header><h1>Healthcare Integration Toolkit</h1><p>EHR, HL7, FHIR, eligibility, claims and denials in one place. Demo only: use sample data, never real patient data.</p></header>
 <main>
 <nav id="tabs"></nav>
 
@@ -113,13 +113,16 @@ run("search", "ehrOut", async () => {
   for (const p of list) {
     const name = p.name?.[0] ?? {};
     const row = el("div", "", "item"), button = el("button", "Import record");
-    row.append(el("span", `${(name.given ?? []).join(" ")} ${name.family ?? ""} · ${p.birthDate ?? "no birth date"}`), button);
+    const full = [...(name.given ?? []), name.family ?? ""].join(" ").trim() || name.text || `Unnamed patient ${p.id}`;
+    row.append(el("span", `${full} · ${p.birthDate ?? "no birth date"}`), button);
     button.onclick = () => api(`/ehr/import/${encodeURIComponent(p.id)}?server=${server}`, {method: "POST"})
       .then(r => show("ehrOut", r)).catch(e => show("ehrOut", e.message));
     $("patients").append(row);
   }
 });
 $("connect").onclick = () => location.href = "/ehr/connect";
+const refused = new URLSearchParams(location.search).get("ehr_error");
+if (refused !== null) show("ehrOut", "Sign-in failed: " + refused);
 const connected = new URLSearchParams(location.search).get("connected");
 if (connected !== null) { $("server").value = "smart"; show("ehrOut", "Signed in. Imported patient " + connected); }
 

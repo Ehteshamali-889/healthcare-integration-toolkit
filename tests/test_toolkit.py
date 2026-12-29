@@ -107,6 +107,12 @@ def test_ehr_import_and_smart_launch(monkeypatch):
     assert client.get("/ehr/callback", params={"code": "c", "state": query["state"][0]}).status_code == 400
 
 
+def test_refused_sign_in_goes_back_to_the_screen():
+    r = client.get("/ehr/callback", params={"error": "invalid_request", "error_description": "bad launch", "state": "s"},
+                   follow_redirects=False)
+    assert r.headers["location"] == "/?ehr_error=bad+launch"
+
+
 def test_ui_endpoints():
     assert "Healthcare Integration Toolkit" in client.get("/").text
     assert client.get("/examples/adt").text.startswith("MSH")

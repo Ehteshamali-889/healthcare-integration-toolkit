@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from fastapi import Body, Depends, FastAPI, Form, Header, HTTPException, Request
+from fastapi import Body, Cookie, Depends, FastAPI, Form, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
@@ -229,23 +229,49 @@ def store(resources: list[dict]) -> list[str]:
 
 
 @app.get("/ehr/patients")
-def ehr_patients(server: str = "open", name: str = ""):
-    return ehr_call(ehr.search_patients, server, name)
+def ehr_patients(server: str = "open", name: str = "", smart_token: str = Cookie("")):
+    return ehr_call(ehr.search_patients, server, name, smart_token)
 
 
 @app.post("/ehr/import/{patient_id}")
-def ehr_import(patient_id: str, server: str = "open"):
-    return {"stored": store(ehr_call(ehr.fetch_record, server, patient_id))}
+def ehr_import(patient_id: str, server: str = "open", smart_token: str = Cookie("")):
+    return {"stored": store(ehr_call(ehr.fetch_record, server, patient_id, smart_token))}
 
 
+def callback_url(request: Request) -> str:
+    url = str(request.url_for("ehr_callback"))
+    # Behind a host's proxy the request can look like plain http
+    if request.headers.get("x-forwarded-proto") == "https":
+        url = url.replace("http://", "https://", 1)
+    return url
+
+
+# The sign-in state lives in HttpOnly cookies: it survives serverless instances and is private to each browser
 @app.get("/ehr/connect")
 def ehr_connect(request: Request):
-    return RedirectResponse(ehr_call(ehr.start_launch, str(request.url_for("ehr_callback"))), 302)
+    redirect_uri = callback_url(request)
+    url, state, verifier = ehr_call(ehr.start_launch, redirect_uri)
+    response = RedirectResponse(url, 302)
+    response.set_cookie("smart_pending", f"{state}.{verifier}", max_age=600, httponly=True, samesite="lax",
+                        secure=redirect_uri.startswith("https"))
+    return response
 
 
 @app.get("/ehr/callback", name="ehr_callback")
-def ehr_callback(code: str, state: str):
-    patient = ehr_call(ehr.finish_launch, code, state)
+def ehr_callback(request: Request, state: str = "", code: str = "", error: str = "", error_description: str = "",
+                 smart_pending: str = Cookie("")):
+    if error or not code:
+        # The EHR refused the sign-in: show its reason on the screen
+        return RedirectResponse(f"/?{urlencode({'ehr_error': error_description or error or 'No code returned'})}", 302)
+    expected, _, verifier = smart_pending.partition(".")
+    if not expected or state != expected:
+        raise HTTPException(400, "Unknown or reused state")
+    redirect_uri = callback_url(request)
+    patient, token = ehr_call(ehr.finish_launch, code, verifier, redirect_uri)
     if patient:
-        store(ehr_call(ehr.fetch_record, "smart", patient))
-    return RedirectResponse(f"/?{urlencode({'connected': patient})}", 302)
+        store(ehr_call(ehr.fetch_record, "smart", patient, token))
+    response = RedirectResponse(f"/?{urlencode({'connected': patient})}", 302)
+    response.delete_cookie("smart_pending")
+    response.set_cookie("smart_token", token, max_age=3600, httponly=True, samesite="lax",
+                        secure=redirect_uri.startswith("https"))
+    return response

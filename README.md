@@ -15,6 +15,14 @@ Python and FastAPI service covering the path from a clinic message to a paid or 
 | PHI | Redacts identifiers from text and Patient resources |
 | Audit trail | Logs record access and intake without clinical content |
 
+## Screenshots
+
+![Signed in with SMART on FHIR](docs/screenshots/smart-sign-in.png)
+![Patients from the EHR](docs/screenshots/patients.png)
+![FHIR records](docs/screenshots/fhir-records.png)
+![Eligibility](docs/screenshots/eligibility.png)
+![Denial worklist](docs/screenshots/denials.png)
+
 ## Run
 
     pip install -r requirements.txt
@@ -22,10 +30,15 @@ Python and FastAPI service covering the path from a clinic message to a paid or 
     python workflow.py
     uvicorn app.main:app --reload    # open http://localhost:8000 (API docs at /docs)
 
+## Deploy on Vercel
+
+Import the repository at vercel.com/new and deploy with the default settings; Vercel finds `app/main.py`.
+Records are held in memory, so they reset when the instance restarts and are visible to every visitor.
+
 ## Scope
 
 - The EHR connection targets the SMART Health IT sandbox. A production EHR needs app registration with the
-  vendor. The signed-in session is shared, so run it for one local user.
+  vendor. The sign-in is kept in cookies, separate for each browser.
 - Do not load real patient data: storage is in memory, `/hl7` and `/redact` are not authenticated, and
   authorization has no user login or consent screen.
 - X12 support covers the core loops, not the full implementation guides or payer companion rules.
